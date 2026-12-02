@@ -21,6 +21,17 @@ from database.queries import (
 )
 from utils.ui import priority_badge
 from widgets.complete_popup import apply_pending_untick, render_complete_popup
+from widgets.task_cards import card_html, group_label_html, group_of, order_for_display, summary_html, tasks_css
+
+_PRIORITY_NAMES = {1: "High", 2: "Medium", 3: "Low"}
+
+
+def _checkbox_and_card_columns():
+    """Tick box on the left, task card on the right, centred on each other when Streamlit supports it."""
+    try:
+        return st.columns([1, 14], vertical_alignment="center")
+    except TypeError:  # older Streamlit without vertical_alignment
+        return st.columns([1, 14])
 
 
 def render_task_checklist(
@@ -52,7 +63,27 @@ def render_task_checklist(
     priority_options = {"High": 1, "Medium": 2, "Low": 3}
     priority_labels = {1: "High", 2: "Medium", 3: "Low"}
 
+    last_group = None
+    show_groups = False
+    group_counts: dict = {}
+    if compact:
+        # Progress card on top; open tasks first (by priority), finished ones under "Completed".
+        st.markdown(tasks_css() + summary_html(tasks), unsafe_allow_html=True)
+        tasks = order_for_display(tasks)
+        for t in tasks:
+            group_counts[group_of(t)] = group_counts.get(group_of(t), 0) + 1
+        show_groups = len(group_counts) > 1
+
     for task in tasks:
+        if compact and show_groups and group_of(task) != last_group:
+            last_group = group_of(task)
+            if last_group == "done":
+                st.markdown(group_label_html("Completed", count=group_counts[last_group]), unsafe_allow_html=True)
+            else:
+                st.markdown(
+                    group_label_html(f"{_PRIORITY_NAMES.get(last_group, 'Medium')} priority", priority=last_group, count=group_counts[last_group]),
+                    unsafe_allow_html=True,
+                )
         row_key = f"{key_prefix}_{task['id']}"
         pending_key = f"pending_complete_{row_key}"
         reschedule_key = f"show_reschedule_{row_key}"
@@ -61,7 +92,7 @@ def render_task_checklist(
         priority = task.get("priority", 2)
 
         if compact:
-            col_check, col_title = st.columns([1, 6])
+            col_check, col_title = _checkbox_and_card_columns()
             col_priority = col_reschedule = col_delete = None
         else:
             col_check, col_title, col_priority, col_reschedule, col_delete = st.columns([1, 3, 2, 1, 1])
@@ -70,21 +101,18 @@ def render_task_checklist(
         apply_pending_untick(row_key, check_key)  # Cancel in the popup un-ticks the box
         new_done = col_check.checkbox("", value=was_done, key=check_key)
 
-        label = task["title"]
-        if task.get("planned_start_time") and task.get("planned_end_time"):
-            label += f"  ·  🕐 {task['planned_start_time']}–{task['planned_end_time']}"
-        if task.get("goal_title"):
-            label += f"  ·  🏁 {task['goal_title']}"
-
-        if was_done:
-            col_title.markdown(f"~~{label}~~")
-        elif compact:
-            # Badge goes on the SAME line as the title (not a separate
-            # markdown call below it), so it sits beside the text
-            # instead of wrapping onto its own row underneath.
-            col_title.markdown(f"{label} &nbsp; {priority_badge(priority)}", unsafe_allow_html=True)
+        if compact:
+            col_title.markdown(card_html(task), unsafe_allow_html=True)
         else:
-            col_title.write(label)
+            label = task["title"]
+            if task.get("planned_start_time") and task.get("planned_end_time"):
+                label += f"  ·  🕐 {task['planned_start_time']}–{task['planned_end_time']}"
+            if task.get("goal_title"):
+                label += f"  ·  🏁 {task['goal_title']}"
+            if was_done:
+                col_title.markdown(f"~~{label}~~")
+            else:
+                col_title.write(label)
 
         if not compact:
             if task.get("goal_id"):
