@@ -16,7 +16,6 @@ import streamlit as st
 from analytics.tasks_analytics import goal_progress
 from database.queries import (
     add_task,
-    complete_task_with_session,
     delete_long_term_goal,
     delete_task,
     extend_goal_end_date,
@@ -28,12 +27,12 @@ from database.queries import (
     reschedule_task,
     set_goal_priority,
     shift_goal_start_date,
-    toggle_task,
     uncomplete_task,
     update_goal_notes,
 )
 from analytics.goal_maintenance import pull_task_forward
-from utils.ui import duration_input, priority_badge, progress_bar_html
+from utils.ui import priority_badge, progress_bar_html
+from widgets.complete_popup import apply_pending_untick, render_complete_popup
 
 
 def render_goal_card(
@@ -198,7 +197,9 @@ def render_goal_card(
                 st.caption("No topics yet -- add one below.")
             else:
                 for task in all_tasks:
-                    _render_manageable_task_row(user_id, task, subject_names, subject_lookup, context_key, goal["id"])
+                    _render_manageable_task_row(
+                        user_id, task, subject_names, subject_lookup, context_key, goal["id"], goal.get("title") or ""
+                    )
 
             st.divider()
             with st.form(f"add_topic_form_{context_key}_{goal['id']}"):
@@ -236,7 +237,8 @@ def _render_readonly_task_summary(user_id: int, goal_id: int) -> None:
 
 
 def _render_manageable_task_row(
-    user_id: int, task: dict, subject_names: list[str], subject_lookup: dict, context_key: str, goal_id: int
+    user_id: int, task: dict, subject_names: list[str], subject_lookup: dict, context_key: str, goal_id: int,
+    goal_title: str = "",
 ) -> None:
     row_key = f"{context_key}_{task['id']}"
     pending_key = f"pending_complete_{row_key}"
@@ -252,7 +254,9 @@ def _render_manageable_task_row(
         col_check, col_title, col_reschedule, col_delete = st.columns([1, 4, 1, 1])
         col_today = None
 
-    new_done = col_check.checkbox("", value=was_done, key=f"check_{row_key}")
+    check_key = f"check_{row_key}"
+    apply_pending_untick(row_key, check_key)  # Cancel in the popup un-ticks the box
+    new_done = col_check.checkbox("", value=was_done, key=check_key)
 
     label = f"{task_date_str} · {task['title']}"
     if was_done:
@@ -287,61 +291,16 @@ def _render_manageable_task_row(
         st.session_state[pending_key] = True
 
     if st.session_state.get(pending_key):
-        with st.container(border=True):
-            st.caption(f"Mark **{task['title']}** complete")
-
-            no_subject = st.checkbox(
-                "Just mark it done -- don't log study time for a subject",
-                key=f"no_subject_{row_key}",
-            )
-
-            if no_subject:
-                if st.button("✅ Mark Complete", key=f"quick_complete_{row_key}"):
-                    toggle_task(user_id, task["id"], True)
-                    del st.session_state[pending_key]
-                    st.balloons()
-                    st.success("Marked complete.")
-                    st.rerun()
-            elif not subject_names:
-                st.warning("Add a subject on the Study page first, or tick the box above.")
-            else:
-                default_minutes = 30
-                if task.get("planned_start_time") and task.get("planned_end_time"):
-                    try:
-                        sh, sm = map(int, task["planned_start_time"].split(":"))
-                        eh, em = map(int, task["planned_end_time"].split(":"))
-                        computed = (eh * 60 + em) - (sh * 60 + sm)
-                        if computed > 0:
-                            default_minutes = computed
-                    except (ValueError, AttributeError):
-                        pass
-
-                with st.form(f"complete_form_{row_key}"):
-                    subject_choice = st.selectbox("Subject", subject_names, key=f"subj_{row_key}")
-                    minutes_spent = duration_input(
-                        "Time studied", key=f"complete_dur_{row_key}", default_minutes=default_minutes
-                    )
-                    notes_input = st.text_input("Notes", value=task["title"], key=f"note_{row_key}")
-                    confirm_col, cancel_col = st.columns(2)
-                    confirmed = confirm_col.form_submit_button("✅ Save & Complete")
-                    cancelled = cancel_col.form_submit_button("Cancel")
-
-                if confirmed:
-                    complete_task_with_session(
-                        user_id=user_id,
-                        task_id=task["id"],
-                        subject_id=subject_lookup[subject_choice],
-                        duration_minutes=minutes_spent,
-                        task_date=task_date_str,
-                        notes=notes_input,
-                    )
-                    del st.session_state[pending_key]
-                    st.balloons()
-                    st.success(f"Logged {minutes_spent} min of {subject_choice}.")
-                    st.rerun()
-                if cancelled:
-                    del st.session_state[pending_key]
-                    st.rerun()
+        render_complete_popup(
+            user_id=user_id,
+            task=task,
+            row_key=row_key,
+            pending_key=pending_key,
+            subject_names=subject_names,
+            subject_lookup=subject_lookup,
+            task_date_str=task_date_str,
+            goal_title=goal_title,
+        )
 
     if st.session_state.get(reschedule_key):
         with st.container(border=True):

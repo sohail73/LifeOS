@@ -17,6 +17,7 @@ from database.queries import (
     add_study_session,
     add_subject,
     delete_subject,
+    get_study_sessions_df,
     get_subject_session_count,
     get_subjects,
 )
@@ -164,7 +165,13 @@ with manual_tab:
                     source="manual",
                     notes=m_notes,
                 )
-                st.success(f"Logged {format_duration(total_minutes)} of {m_subject}.")
+                saved_msg = f"Saved: {format_duration(total_minutes)} of {m_subject} on {m_date.strftime('%d %b %Y')}."
+                if m_date == date.today():
+                    day_df = get_study_sessions_df(user_id)
+                    if not day_df.empty:
+                        today_total = day_df[day_df["date"].dt.date == date.today()]["duration_minutes"].sum()
+                        saved_msg += f" Today's total: {format_duration(today_total)}."
+                st.success(saved_msg)
 
 # ---------------------------------------------------------------------------
 # Subjects

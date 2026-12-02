@@ -15,6 +15,9 @@ removed -- it did not work reliably on Streamlit Cloud.)
 import streamlit as st
 
 from config import timezone as _timezone  # noqa: F401  (sets the app to IST on import)
+from utils import flash as _flash
+
+_flash.install()  # every st.success() also shows as a toast and survives st.rerun()
 
 
 def login(user: dict, remember: bool = False) -> None:
@@ -60,6 +63,8 @@ def require_login() -> None:
       passed without being marked done) and shows a toast for any
       goal that starts today (analytics.goal_maintenance).
     """
+    _flash.begin_run()
+
     if not is_logged_in():
         st.warning("Please log in to view this page.")
         st.info("Head back to the **LifeOS** main page to log in or create an account.")

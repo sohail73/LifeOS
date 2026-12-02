@@ -18,11 +18,13 @@ from auth.session import current_user_id, current_user_name, is_logged_in, login
 from database import cloud_backup
 from database.create_tables import initialize_database
 from database.queries import ensure_default_subjects, get_avatar_base64
+from utils import flash
 from utils.ui import inject_global_css, page_header, render_sidebar_branding
 
 st.set_page_config(page_title="LifeOS", page_icon="⚡", layout="wide")
 
 initialize_database()
+flash.begin_run()  # shows any 'saved' message that a rerun would otherwise wipe
 
 
 def render_login_form() -> None:
