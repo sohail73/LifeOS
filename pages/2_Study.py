@@ -20,6 +20,7 @@ from database.queries import (
     get_study_sessions_df,
     get_subject_session_count,
     get_subjects,
+    rename_subject,
 )
 from utils.helper import format_duration
 from database.queries import get_avatar_base64
@@ -150,12 +151,14 @@ with manual_tab:
             m_hours = st.number_input("Hours", min_value=0, max_value=23, value=0)
             m_minutes = st.number_input("Minutes", min_value=0, max_value=59, value=30)
             m_notes = st.text_area("Notes (optional)")
+            # The result of the click appears right ABOVE the button, where you are looking.
+            manual_result = st.empty()
             submitted = st.form_submit_button("Save Session", use_container_width=True)
 
         if submitted:
             total_minutes = m_hours * 60 + m_minutes
             if total_minutes <= 0:
-                st.error("Duration must be greater than 0.")
+                manual_result.error("Duration must be greater than 0.")
             else:
                 add_study_session(
                     user_id=user_id,
@@ -171,7 +174,17 @@ with manual_tab:
                     if not day_df.empty:
                         today_total = day_df[day_df["date"].dt.date == date.today()]["duration_minutes"].sum()
                         saved_msg += f" Today's total: {format_duration(today_total)}."
-                st.success(saved_msg)
+                manual_result.success("✅ " + saved_msg)
+                st.toast(saved_msg, icon="✅")
+
+        # What is already logged today: always visible proof of what was saved (and what was not).
+        logged_df = get_study_sessions_df(user_id)
+        if not logged_df.empty:
+            today_df = logged_df[logged_df["date"].dt.date == date.today()]
+            if not today_df.empty:
+                st.markdown(f"**Logged today** - {format_duration(today_df['duration_minutes'].sum())} in {len(today_df)} session(s)")
+                for _, row in today_df.sort_values("id", ascending=False).head(10).iterrows():
+                    st.caption(f"- {row['subject']}: {format_duration(row['duration_minutes'])} ({row['source']})")
 
 # ---------------------------------------------------------------------------
 # Subjects
@@ -183,8 +196,29 @@ with subjects_tab:
         st.caption("No subjects yet -- add your first one below.")
     else:
         for subject in subjects:
-            col_name, col_delete = st.columns([4, 1])
+            col_name, col_rename, col_delete = st.columns([4, 1, 1])
             col_name.write(subject["name"])
+
+            rename_key = f"rename_subject_{subject['id']}"
+            if col_rename.button("✏️ Rename", key=f"rename_btn_{subject['id']}", use_container_width=True):
+                st.session_state[rename_key] = True
+
+            if st.session_state.get(rename_key):
+                with st.container(border=True):
+                    new_name = st.text_input("New name", value=subject["name"], key=f"rename_input_{subject['id']}")
+                    st.caption("Your logged sessions stay with this subject - only the name changes.")
+                    save_col, cancel_col = st.columns(2)
+                    if save_col.button("Save name", key=f"rename_save_{subject['id']}", use_container_width=True):
+                        ok, problem = rename_subject(user_id, subject["id"], new_name)
+                        if ok:
+                            del st.session_state[rename_key]
+                            st.success(f"Renamed '{subject['name']}' to '{new_name.strip()}'.")
+                            st.rerun()
+                        else:
+                            st.error(problem)
+                    if cancel_col.button("Cancel", key=f"rename_cancel_{subject['id']}", use_container_width=True):
+                        del st.session_state[rename_key]
+                        st.rerun()
 
             confirm_key = f"confirm_delete_subject_{subject['id']}"
             if col_delete.button("🗑️ Remove", key=f"remove_btn_{subject['id']}", use_container_width=True):

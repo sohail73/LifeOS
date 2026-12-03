@@ -146,6 +146,8 @@ def render_task_checklist(
             st.rerun()
 
         # Just ticked an incomplete task -- ask how long/which subject first.
+        if was_done:
+            st.session_state.pop(pending_key, None)  # a finished task never shows the box
         if not was_done and new_done:
             st.session_state[pending_key] = True
 

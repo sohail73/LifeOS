@@ -73,6 +73,30 @@ def add_subject(user_id: int, name: str) -> Optional[int]:
         conn.close()
 
 
+def rename_subject(user_id: int, subject_id: int, new_name: str):
+    """Rename a subject. Its study sessions stay attached (they point at the subject's id, not its name).
+    Returns (ok, message). A name already used by another subject (ignoring capital letters) is refused."""
+    new_name = (new_name or "").strip()
+    if not new_name:
+        return False, "The name can't be empty."
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT name FROM subjects WHERE user_id = ? AND id = ?", (user_id, subject_id)).fetchone()
+        if row is None:
+            return False, "That subject no longer exists."
+        clash = conn.execute(
+            "SELECT 1 FROM subjects WHERE user_id = ? AND id != ? AND lower(name) = lower(?)",
+            (user_id, subject_id, new_name),
+        ).fetchone()
+        if clash:
+            return False, f"A subject named '{new_name}' already exists. Pick a different name."
+        conn.execute("UPDATE subjects SET name = ? WHERE user_id = ? AND id = ?", (new_name, user_id, subject_id))
+        conn.commit()
+        return True, ""
+    finally:
+        conn.close()
+
+
 def get_subject_session_count(user_id: int, subject_id: int) -> int:
     """How many study sessions are logged under this subject (for a delete warning)."""
     conn = get_connection()
@@ -757,8 +781,15 @@ def complete_task_with_session(
     Wrapped reflect time spent on tasks, not just a checkbox. The new
     session's id is stored on the task so un-completing it later can
     remove that session again (see uncomplete_task).
+
+    Safe to call twice: a task that is already done is left alone, so a double
+    click can never log the same time twice.
     """
     conn = get_connection()
+    already = conn.execute("SELECT is_done FROM tasks WHERE id = ? AND user_id = ?", (task_id, user_id)).fetchone()
+    if already is None or already["is_done"]:
+        conn.close()
+        return
     try:
         cursor = conn.execute(
             """
