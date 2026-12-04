@@ -631,6 +631,9 @@ def _run_migrations(conn) -> None:
     # goals fall back to newest-start-first exactly like before. Tasks
     # under a goal follow this order every day, so it's set once here.
     _ensure_column(conn, "long_term_goals", "goal_order", "INTEGER NOT NULL DEFAULT 0")
+    # Pausing a goal: the date it was paused (ISO), or NULL while it is active. While set, the
+    # goal's open tasks are hidden from the daily lists and its schedule is frozen.
+    _ensure_column(conn, "long_term_goals", "paused_since", "TEXT")
     _ensure_column(conn, "tasks", "task_order", "INTEGER NOT NULL DEFAULT 0")
     conn.execute("UPDATE tasks SET task_order = id WHERE task_order = 0")
 

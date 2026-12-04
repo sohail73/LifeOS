@@ -42,6 +42,8 @@ def auto_shift_overdue_tasks(user_id: int) -> list[dict]:
     shifted = []
 
     for goal in get_long_term_goals(user_id):
+        if goal.get("paused_since"):
+            continue  # a paused goal's plan stays frozen until it is resumed
         tasks = get_tasks_for_goal(user_id, goal["id"])
         incomplete = [t for t in tasks if not t["is_done"]]
         if not incomplete:
@@ -109,7 +111,7 @@ def pull_task_forward(user_id: int, goal_id: int, task_id: int) -> dict:
 def get_goals_starting_today(user_id: int) -> list[dict]:
     """Goals whose start_date is today -- for a one-time 'this starts today!' notice."""
     today_str = date.today().isoformat()
-    return [g for g in get_long_term_goals(user_id) if g["start_date"] == today_str]
+    return [g for g in get_long_term_goals(user_id) if g["start_date"] == today_str and not g.get("paused_since")]
 
 
 WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]

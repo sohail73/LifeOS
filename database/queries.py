@@ -425,7 +425,7 @@ def get_long_term_goals(user_id: int) -> list:
     conn = get_connection()
     try:
         rows = conn.execute(
-            "SELECT id, title, start_date, end_date, notes, priority, goal_order FROM long_term_goals "
+            "SELECT id, title, start_date, end_date, notes, priority, goal_order, paused_since FROM long_term_goals "
             "WHERE user_id = ? ORDER BY priority, goal_order, start_date DESC, id DESC",
             (user_id,),
         ).fetchall()
@@ -586,6 +586,101 @@ def shift_goal_start_date(user_id: int, goal_id: int, new_start_date: str) -> di
         conn.close()
 
 
+def pause_goal(user_id: int, goal_id: int, pause_date: Optional[str] = None) -> bool:
+    """
+    Pauses a goal from pause_date (default today): its not-yet-done tasks stop appearing in the daily
+    task lists and the automatic "overdue -> slide the schedule forward" does not touch it, so the plan
+    stays frozen exactly as it was. Tasks already done and past days are untouched.
+    Returns False if the goal doesn't exist or is already paused.
+    """
+    from datetime import date as _date
+
+    pause_date = pause_date or _date.today().isoformat()
+    conn = get_connection()
+    try:
+        cursor = conn.execute(
+            "UPDATE long_term_goals SET paused_since = ? WHERE user_id = ? AND id = ? AND paused_since IS NULL",
+            (pause_date, user_id, goal_id),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def resume_preview(user_id: int, goal_id: int, resume_date: str) -> Optional[dict]:
+    """What resuming on resume_date would do, without changing anything.
+    Returns {"shift_days", "pending", "first_task_title", "new_first_date", "new_end_date"} or None."""
+    from datetime import date as _date, timedelta
+
+    conn = get_connection()
+    try:
+        goal = conn.execute(
+            "SELECT end_date FROM long_term_goals WHERE user_id = ? AND id = ?", (user_id, goal_id)
+        ).fetchone()
+        pending = conn.execute(
+            "SELECT title, task_date FROM tasks WHERE user_id = ? AND goal_id = ? AND is_done = 0 "
+            "ORDER BY task_date, task_order, id",
+            (user_id, goal_id),
+        ).fetchall()
+    finally:
+        conn.close()
+    if goal is None:
+        return None
+    end = _date.fromisoformat(goal["end_date"])
+    if not pending:
+        return {"shift_days": 0, "pending": 0, "first_task_title": None, "new_first_date": None, "new_end_date": end.isoformat()}
+    resume = _date.fromisoformat(resume_date)
+    first = _date.fromisoformat(pending[0]["task_date"])
+    shift = (resume - first).days
+    last_new = _date.fromisoformat(pending[-1]["task_date"]) + timedelta(days=shift)
+    return {
+        "shift_days": shift,
+        "pending": len(pending),
+        "first_task_title": pending[0]["title"],
+        "new_first_date": resume.isoformat(),
+        "new_end_date": max(end + timedelta(days=shift), last_new).isoformat(),
+    }
+
+
+def resume_goal(user_id: int, goal_id: int, resume_date: Optional[str] = None) -> Optional[dict]:
+    """
+    Resumes a paused goal so it picks up again ON resume_date (default today): the first task that was
+    still to do lands on that day and every other open task moves by the same number of days, so the
+    plan keeps its exact shape. The deadline moves along with it. Finished tasks never move.
+    Returns the same dict as resume_preview(), or None if the goal isn't paused / doesn't exist.
+    """
+    from datetime import date as _date
+
+    resume_date = resume_date or _date.today().isoformat()
+    conn = get_connection()
+    try:
+        paused = conn.execute(
+            "SELECT paused_since FROM long_term_goals WHERE user_id = ? AND id = ?", (user_id, goal_id)
+        ).fetchone()
+    finally:
+        conn.close()
+    if paused is None or not paused["paused_since"]:
+        return None
+
+    info = resume_preview(user_id, goal_id, resume_date)
+    conn = get_connection()
+    try:
+        if info["pending"] and info["shift_days"] != 0:
+            conn.execute(
+                "UPDATE tasks SET task_date = date(task_date, ?) WHERE user_id = ? AND goal_id = ? AND is_done = 0",
+                (f"{info['shift_days']:+d} days", user_id, goal_id),
+            )
+        conn.execute(
+            "UPDATE long_term_goals SET paused_since = NULL, end_date = ? WHERE user_id = ? AND id = ?",
+            (info["new_end_date"], user_id, goal_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return info
+
+
 def update_goal_notes(user_id: int, goal_id: int, notes: str) -> None:
     """Add or edit a goal's description/notes after it's already been created."""
     conn = get_connection()
@@ -683,6 +778,7 @@ def get_tasks_for_date(user_id: int, task_date: str) -> list:
             FROM tasks t
             LEFT JOIN long_term_goals g ON g.id = t.goal_id
             WHERE t.user_id = ? AND t.task_date = ?
+              AND (g.id IS NULL OR g.paused_since IS NULL OR t.task_date < g.paused_since OR t.is_done = 1)
             ORDER BY priority, (t.goal_id IS NULL), g.goal_order, g.start_date DESC, g.id DESC,
                      t.task_order, t.id
             """,

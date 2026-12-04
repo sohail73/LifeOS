@@ -66,5 +66,7 @@ def goal_progress(goal: dict, tasks_df: pd.DataFrame) -> dict:
         "total_days": total_days,
         "days_elapsed": days_elapsed,
         "days_remaining": days_remaining,
-        "is_overdue": today > end and completion_pct < 100,
+        "is_paused": bool(goal.get("paused_since")),
+        # While paused the deadline moves when the goal is resumed, so it can't be "overdue".
+        "is_overdue": today > end and completion_pct < 100 and not goal.get("paused_since"),
     }

@@ -24,7 +24,10 @@ from database.queries import (
     get_tasks_for_goal,
     goal_move_availability,
     move_goal_order,
+    pause_goal,
     reschedule_task,
+    resume_goal,
+    resume_preview,
     set_goal_priority,
     shift_goal_start_date,
     uncomplete_task,
@@ -33,6 +36,64 @@ from database.queries import (
 from analytics.goal_maintenance import pull_task_forward
 from utils.ui import priority_badge, progress_bar_html
 from widgets.complete_popup import apply_pending_untick, render_complete_popup
+
+
+_PAUSED_PILL = (
+    '<span style="background:#FEF3DC;color:#B7791F;border-radius:999px;padding:2px 10px;'
+    'font-size:11.5px;font-weight:800;letter-spacing:.3px;">&#9208; PAUSED</span>'
+)
+
+
+def _render_pause_controls(user_id: int, goal: dict, context_key: str, paused: bool) -> None:
+    """Pause button (with a confirm step) for an active goal, or the Resume panel for a paused one."""
+    gid = goal["id"]
+    if paused:
+        since = date.fromisoformat(goal["paused_since"])
+        days = (date.today() - since).days
+        st.warning(
+            f"⏸ Paused since {since.strftime('%d %b %Y')} ({days} day{'s' if days != 1 else ''}). "
+            "Its tasks are hidden from your daily tasks and its schedule is frozen."
+        )
+        restart = st.date_input(
+            "Restart from", value=date.today(), min_value=date.today(), key=f"resume_date_{context_key}_{gid}",
+            help="The first task that is still to do lands on this day; the rest follow in the same order.",
+        )
+        info = resume_preview(user_id, gid, restart.isoformat())
+        if info and info["pending"]:
+            st.caption(
+                f"**{info['first_task_title']}** becomes your first task on {restart.strftime('%d %b %Y')}, "
+                f"the other {info['pending'] - 1} open task(s) follow, and the deadline moves to "
+                f"{date.fromisoformat(info['new_end_date']).strftime('%d %b %Y')}."
+            )
+        elif info:
+            st.caption("No open tasks are left, so resuming just switches the goal back on.")
+        if st.button("▶ Resume goal", key=f"resume_btn_{context_key}_{gid}", type="primary"):
+            result = resume_goal(user_id, gid, restart.isoformat())
+            if result is not None:
+                st.success(f"Resumed '{goal['title']}'. It restarts on {restart.strftime('%d %b %Y')}.")
+            st.rerun()
+        return
+
+    confirm_key = f"pause_confirm_{context_key}_{gid}"
+    if st.button(
+        "⏸ Pause this goal", key=f"pause_btn_{context_key}_{gid}",
+        help="Stop its tasks from appearing in your daily tasks until you resume it.",
+    ):
+        st.session_state[confirm_key] = not st.session_state.get(confirm_key, False)
+    if st.session_state.get(confirm_key):
+        st.info(
+            "From today this goal's open tasks stop showing in your daily tasks, and its schedule is frozen "
+            "(nothing slides forward). Whatever you finished stays. Resume any time and it restarts from the day you choose."
+        )
+        yes_col, no_col = st.columns(2)
+        if yes_col.button("Yes, pause it", key=f"pause_yes_{context_key}_{gid}", use_container_width=True):
+            pause_goal(user_id, gid)
+            st.session_state.pop(confirm_key, None)
+            st.success(f"Paused '{goal['title']}'. It won't show in daily tasks until you resume it.")
+            st.rerun()
+        if no_col.button("Cancel", key=f"pause_no_{context_key}_{gid}", use_container_width=True):
+            st.session_state.pop(confirm_key, None)
+            st.rerun()
 
 
 def render_goal_card(
@@ -56,6 +117,7 @@ def render_goal_card(
     """
     goal_tasks_df = get_tasks_df(user_id, goal_id=goal["id"])
     progress = goal_progress(goal, goal_tasks_df)
+    paused = bool(goal.get("paused_since"))
     extend_key = f"extend_{context_key}_{goal['id']}"
     start_key = f"start_{context_key}_{goal['id']}"
     edit_notes_key = f"edit_notes_{context_key}_{goal['id']}"
@@ -70,7 +132,10 @@ def render_goal_card(
             title_col = st.container()
             up_col = down_col = start_col = extend_col = delete_col = None
 
-        title_col.markdown(f"**🏁 {goal['title']}** &nbsp; {priority_badge(goal.get('priority', 2))}", unsafe_allow_html=True)
+        title_col.markdown(
+            f"**🏁 {goal['title']}** &nbsp; {priority_badge(goal.get('priority', 2))}" + (f" &nbsp; {_PAUSED_PILL}" if paused else ""),
+            unsafe_allow_html=True,
+        )
         if editable:
             can_up, can_down = goal_move_availability(user_id, goal["id"])
             if up_col.button(
@@ -86,11 +151,11 @@ def render_goal_card(
                 move_goal_order(user_id, goal["id"], "down")
                 st.rerun()
         if editable and start_col.button(
-            "Change start", key=f"start_btn_{context_key}_{goal['id']}",
-            help="Move the whole goal (and all its tasks) to start on a different date.",
+            "Change start", key=f"start_btn_{context_key}_{goal['id']}", disabled=paused,
+            help="Resume the goal first." if paused else "Move the whole goal (and all its tasks) to start on a different date.",
         ):
             st.session_state[start_key] = not st.session_state.get(start_key, False)
-        if editable and extend_col.button("⏳ Extend", key=f"extend_btn_{context_key}_{goal['id']}"):
+        if editable and extend_col.button("⏳ Extend", key=f"extend_btn_{context_key}_{goal['id']}", disabled=paused):
             st.session_state[extend_key] = not st.session_state.get(extend_key, False)
         if delete_col is not None and delete_col.button("🗑️ Delete", key=f"del_goal_{context_key}_{goal['id']}"):
             delete_long_term_goal(user_id, goal["id"])
@@ -137,10 +202,15 @@ def render_goal_card(
             label=f"{progress['completed_tasks']}/{progress['total_tasks']} tasks done",
         )
 
-        if progress["is_overdue"]:
+        if paused:
+            st.caption("⏸ Paused - the deadline and daily tasks are on hold")
+        elif progress["is_overdue"]:
             st.caption("⚠️ Past end date, not fully complete")
         else:
             st.caption(f"{progress['days_remaining']} days remaining")
+
+        if editable:
+            _render_pause_controls(user_id, goal, context_key, paused)
 
         if editable and st.session_state.get(start_key):
             if goal_has_completed_tasks(user_id, goal["id"]):

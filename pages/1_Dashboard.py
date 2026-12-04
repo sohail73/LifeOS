@@ -163,7 +163,7 @@ st.subheader("Overall Performance")
 
 all_time_hours = round(sa.total_minutes(study_df) / 60, 1)
 all_time_problems = ca.total_problems(coding_df)
-active_goals_count = sum(1 for g in long_term_goals if g["end_date"] >= today.isoformat())
+active_goals_count = sum(1 for g in long_term_goals if g["end_date"] >= today.isoformat() and not g.get("paused_since"))
 projects_in_progress = sum(1 for p in projects if p["status"] == "In Progress")
 study_current_streak, study_longest_streak = sa.get_streaks(study_df)
 coding_current_streak, coding_longest_streak = ca.get_streaks(coding_df)
@@ -324,6 +324,8 @@ if not study_df.empty or not coding_df.empty:
 # ---------------------------------------------------------------------------
 upcoming = []
 for goal in long_term_goals:
+    if goal.get("paused_since"):
+        continue  # a paused goal has no deadline pressure
     end = date.fromisoformat(goal["end_date"])
     days_left = (end - today).days
     if 0 <= days_left <= 3:
@@ -344,9 +346,10 @@ if upcoming:
 # ---------------------------------------------------------------------------
 if long_term_goals:
     st.divider()
-    st.subheader("Active Goals")
+    st.subheader("Your Goals")
 
-    sorted_goals = sorted(long_term_goals, key=lambda g: g["end_date"])
+    # Active goals first (soonest deadline first); paused ones sit at the bottom.
+    sorted_goals = sorted(long_term_goals, key=lambda g: (bool(g.get("paused_since")), g["end_date"]))
     for goal in sorted_goals:
         render_goal_card(
             user_id, goal, subject_names, subject_lookup,
@@ -367,6 +370,11 @@ day_problems = ca.problems_on_date(coding_df, picked_date)
 day_tasks_total, day_tasks_done = 0, 0
 if not all_tasks_df.empty:
     day_tasks = all_tasks_df[all_tasks_df["task_date"].dt.date == picked_date]
+    # Open tasks of a paused goal are on hold from the day it was paused: don't count them as planned.
+    paused_from = {g["id"]: date.fromisoformat(g["paused_since"]) for g in long_term_goals if g.get("paused_since")}
+    if paused_from:
+        on_hold = day_tasks["goal_id"].map(lambda gid: gid in paused_from and picked_date >= paused_from[gid]) & (day_tasks["is_done"] == 0)
+        day_tasks = day_tasks[~on_hold]
     day_tasks_total = len(day_tasks)
     day_tasks_done = int(day_tasks["is_done"].sum()) if day_tasks_total else 0
 
@@ -374,7 +382,7 @@ goal_events = []
 for g in long_term_goals:
     if g["start_date"] == picked_date.isoformat():
         goal_events.append(f" {g['title']} starts")
-    if g["end_date"] == picked_date.isoformat():
+    if g["end_date"] == picked_date.isoformat() and not g.get("paused_since"):
         goal_events.append(f"🏁 {g['title']} due")
 
 with st.container(border=True):
