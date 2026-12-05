@@ -9,6 +9,7 @@ both the Goals & Tasks page and the Dashboard so goal management
 works identically everywhere it appears.
 """
 
+import html
 from datetime import date, timedelta
 
 import streamlit as st
@@ -299,10 +300,19 @@ def _render_readonly_task_summary(user_id: int, goal_id: int) -> None:
         if not all_tasks:
             st.caption("No topics yet.")
         else:
+            # ONE element for the whole list. (A separate st.caption per task made the Dashboard send
+            # hundreds of tiny elements on every visit, which is what made it feel slow to load.)
+            lines = []
             for task in all_tasks:
                 icon = "✅" if task["is_done"] else "⬜"
                 task_date_str = task["task_date"] if isinstance(task["task_date"], str) else str(task["task_date"])
-                st.caption(f"{icon} {task_date_str} · {task['title']}")
+                lines.append(f"{icon} {html.escape(task_date_str)} · {html.escape(str(task['title']))}")
+            st.markdown(
+                '<div style="font-size:.85rem;color:#6B7084;line-height:1.7;max-height:280px;overflow-y:auto;">'
+                + "<br>".join(lines)
+                + "</div>",
+                unsafe_allow_html=True,
+            )
         st.page_link("pages/4_Goals_Tasks.py", label="Manage this goal →", icon="🎯")
 
 
