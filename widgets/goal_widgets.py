@@ -20,7 +20,6 @@ from database.queries import (
     delete_long_term_goal,
     delete_task,
     extend_goal_end_date,
-    goal_has_completed_tasks,
     get_tasks_df,
     get_tasks_for_goal,
     goal_move_availability,
@@ -31,6 +30,7 @@ from database.queries import (
     resume_preview,
     set_goal_priority,
     shift_goal_start_date,
+    shift_start_preview,
     uncomplete_task,
     update_goal_notes,
 )
@@ -153,7 +153,7 @@ def render_goal_card(
                 st.rerun()
         if editable and start_col.button(
             "Change start", key=f"start_btn_{context_key}_{goal['id']}", disabled=paused,
-            help="Resume the goal first." if paused else "Move the whole goal (and all its tasks) to start on a different date.",
+            help="Resume the goal first." if paused else "Change the date the goal starts. Finished tasks stay as they are; open tasks restart from the new date.",
         ):
             st.session_state[start_key] = not st.session_state.get(start_key, False)
         if editable and extend_col.button("⏳ Extend", key=f"extend_btn_{context_key}_{goal['id']}", disabled=paused):
@@ -214,27 +214,32 @@ def render_goal_card(
             _render_pause_controls(user_id, goal, context_key, paused)
 
         if editable and st.session_state.get(start_key):
-            if goal_has_completed_tasks(user_id, goal["id"]):
-                st.info(
-                    "This goal already has completed tasks, so its start date can't be moved. "
-                    "Use Extend for the deadline, or reschedule individual tasks."
-                )
-            else:
-                old_start = date.fromisoformat(goal["start_date"])
-                old_end = date.fromisoformat(goal["end_date"])
-                new_start = st.date_input(
-                    "New start date", value=date.today(),
-                    min_value=date.today(), key=f"new_start_{context_key}_{goal['id']}",
-                )
-                shift = (new_start - old_start).days
-                preview_end = old_end + timedelta(days=shift)
-                st.caption(
-                    f"The whole schedule moves {abs(shift)} day(s) {'earlier' if shift < 0 else 'later'}: "
-                    f"{new_start.isoformat()} → {preview_end.isoformat()}"
-                    if shift else "That's already the start date."
-                )
+            new_start = st.date_input(
+                "New start date", value=date.today(), key=f"new_start_{context_key}_{goal['id']}",
+            )
+            plan = shift_start_preview(user_id, goal["id"], new_start.isoformat())
+            if plan is not None:
+                end_text = date.fromisoformat(plan["new_end_date"]).strftime("%d %b %Y")
+                if not plan["changes"]:
+                    st.caption("That's already the start date.")
+                elif plan["mode"] == "whole":
+                    shift = plan["shift_days"]
+                    st.caption(
+                        f"The whole plan moves {abs(shift)} day(s) {'earlier' if shift < 0 else 'later'}: "
+                        f"{new_start.strftime('%d %b %Y')} → {end_text}."
+                    )
+                elif plan["mode"] == "remaining":
+                    st.caption(
+                        f"**{plan['first_open_title']}** and the other {plan['moved'] - 1} open task(s) restart from "
+                        f"{new_start.strftime('%d %b %Y')} (deadline → {end_text}). "
+                        f"The {plan['kept_done']} finished task(s) stay on the days you did them."
+                    )
+                else:
+                    st.caption("All tasks are finished, so only the start date changes.")
+                if new_start < date.today() and plan["changes"] and plan["moved"]:
+                    st.caption("⚠️ That date is in the past: open tasks that fall before today are pulled up to today automatically.")
                 if st.button(
-                    "Confirm New Start Date", key=f"confirm_start_{context_key}_{goal['id']}", disabled=shift == 0
+                    "Confirm New Start Date", key=f"confirm_start_{context_key}_{goal['id']}", disabled=not plan["changes"]
                 ):
                     try:
                         shift_goal_start_date(user_id, goal["id"], new_start.isoformat())

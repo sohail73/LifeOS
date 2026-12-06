@@ -534,54 +534,96 @@ def goal_has_completed_tasks(user_id: int, goal_id: int) -> bool:
         conn.close()
 
 
-def shift_goal_start_date(user_id: int, goal_id: int, new_start_date: str) -> dict:
-    """
-    Moves a whole goal so it starts on new_start_date instead: the goal's
-    start and end dates and every one of its tasks all move by the same
-    number of days, so the schedule keeps its exact shape (e.g. a goal
-    planned to start 3 months from now can be pulled back to start today).
-
-    Only allowed while the goal has no completed task yet -- once you've
-    ticked tasks off, moving the whole schedule would no longer line up with
-    the days you actually did them (use Extend / reschedule a task instead).
-    Raises ValueError with a readable message otherwise.
-    Returns {"shift_days": int, "new_end_date": "YYYY-MM-DD"}.
-    """
+def _plan_start_change(conn, user_id: int, goal_id: int, new_start_date: str) -> dict:
+    """Works out (without changing anything) what moving the goal's start date to new_start_date does."""
     from datetime import date, timedelta
 
+    goal = conn.execute(
+        "SELECT start_date, end_date FROM long_term_goals WHERE user_id = ? AND id = ?", (user_id, goal_id)
+    ).fetchone()
+    if goal is None:
+        raise ValueError("Goal not found.")
+    old_start = date.fromisoformat(goal["start_date"])
+    old_end = date.fromisoformat(goal["end_date"])
+    new_start = date.fromisoformat(new_start_date)
+    done = conn.execute(
+        "SELECT COUNT(*) FROM tasks WHERE user_id = ? AND goal_id = ? AND is_done = 1", (user_id, goal_id)
+    ).fetchone()[0]
+    open_tasks = conn.execute(
+        "SELECT title, task_date FROM tasks WHERE user_id = ? AND goal_id = ? AND is_done = 0 "
+        "ORDER BY task_date, task_order, id",
+        (user_id, goal_id),
+    ).fetchall()
+
+    if done == 0:
+        # Nothing done yet: the whole plan simply slides, start date and all.
+        mode = "whole"
+        shift = (new_start - old_start).days
+        new_end = old_end + timedelta(days=shift)
+    elif open_tasks:
+        # Some tasks are already done (that is history and stays put): the tasks still to do restart ON
+        # the new start date, in the same order and with the same gaps between them.
+        mode = "remaining"
+        first_open = date.fromisoformat(open_tasks[0]["task_date"])
+        shift = (new_start - first_open).days
+        last_open_new = date.fromisoformat(open_tasks[-1]["task_date"]) + timedelta(days=shift)
+        new_end = max(old_end + timedelta(days=shift), last_open_new)
+    else:
+        mode, shift, new_end = "all_done", 0, old_end
+    if new_end < new_start:
+        new_end = new_start
+
+    return {
+        "mode": mode,
+        "shift_days": shift,
+        "moved": len(open_tasks),
+        "kept_done": done,
+        "first_open_title": open_tasks[0]["title"] if open_tasks else None,
+        "new_start": new_start.isoformat(),
+        "new_end_date": new_end.isoformat(),
+        "changes": bool(new_start != old_start or shift != 0 or new_end != old_end),
+    }
+
+
+def shift_start_preview(user_id: int, goal_id: int, new_start_date: str) -> Optional[dict]:
+    """What shift_goal_start_date would do, without changing anything (None if the goal doesn't exist)."""
     conn = get_connection()
     try:
-        goal = conn.execute(
-            "SELECT start_date, end_date FROM long_term_goals WHERE user_id = ? AND id = ?",
-            (user_id, goal_id),
-        ).fetchone()
-        if goal is None:
-            raise ValueError("Goal not found.")
-        done = conn.execute(
-            "SELECT COUNT(*) FROM tasks WHERE user_id = ? AND goal_id = ? AND is_done = 1",
-            (user_id, goal_id),
-        ).fetchone()[0]
-        if done:
-            raise ValueError(
-                "This goal already has completed tasks, so its start date can't be moved. "
-                "Use Extend for the deadline, or reschedule individual tasks."
-            )
+        try:
+            return _plan_start_change(conn, user_id, goal_id, new_start_date)
+        except ValueError:
+            return None
+    finally:
+        conn.close()
 
-        old_start = date.fromisoformat(goal["start_date"])
-        old_end = date.fromisoformat(goal["end_date"])
-        shift_days = (date.fromisoformat(new_start_date) - old_start).days
-        new_end = old_end + timedelta(days=shift_days)
-        if shift_days != 0:
+
+def shift_goal_start_date(user_id: int, goal_id: int, new_start_date: str) -> dict:
+    """
+    Changes a goal's start date -- any time, to any date.
+
+    - Nothing done yet: the whole plan moves by the same number of days (start, end and every task),
+      so the schedule keeps its exact shape.
+    - Some tasks already done: those stay on the days you did them (your history is never rewritten).
+      The tasks still to do restart on the new start date, in the same order and with the same gaps,
+      and the deadline moves along with them.
+    Raises ValueError("Goal not found.") for an unknown goal.
+    Returns {"shift_days", "new_end_date", "moved", "kept_done", "mode"}.
+    """
+    conn = get_connection()
+    try:
+        plan = _plan_start_change(conn, user_id, goal_id, new_start_date)
+        if plan["changes"]:
+            if plan["shift_days"] != 0 and plan["moved"]:
+                conn.execute(
+                    "UPDATE tasks SET task_date = date(task_date, ?) WHERE user_id = ? AND goal_id = ? AND is_done = 0",
+                    (f"{plan['shift_days']:+d} days", user_id, goal_id),
+                )
             conn.execute(
                 "UPDATE long_term_goals SET start_date = ?, end_date = ? WHERE user_id = ? AND id = ?",
-                (new_start_date, new_end.isoformat(), user_id, goal_id),
-            )
-            conn.execute(
-                "UPDATE tasks SET task_date = date(task_date, ?) WHERE user_id = ? AND goal_id = ?",
-                (f"{shift_days:+d} days", user_id, goal_id),
+                (plan["new_start"], plan["new_end_date"], user_id, goal_id),
             )
             conn.commit()
-        return {"shift_days": shift_days, "new_end_date": new_end.isoformat()}
+        return {k: plan[k] for k in ("shift_days", "new_end_date", "moved", "kept_done", "mode")}
     finally:
         conn.close()
 
